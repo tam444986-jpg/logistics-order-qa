@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>庫存管理與補貨提醒</title>
+<style>
+:root{color-scheme:light;--ink:#1d2939;--muted:#506176;--line:#d9e2ec;--blue:#214f86;--panel:#fff;background:#f3f6fa;color:var(--ink);font:16px/1.5 system-ui,"Microsoft JhengHei",sans-serif}
+*{box-sizing:border-box}body{margin:0}main{width:min(100% - 28px,860px);margin:26px auto 40px}
+header{border-bottom:2px solid var(--blue);padding-bottom:14px;margin-bottom:16px}
+h1,h2,p{margin:0}h1{font-size:clamp(1.55rem,5vw,2rem)}h2{font-size:1.13rem}
+header p,.info{color:var(--muted);font-size:.94rem;margin-top:6px}
+section{background:var(--panel);padding:14px 16px;border:1px solid var(--line);border-radius:8px;margin-bottom:13px}
+.bar{display:flex;gap:8px 16px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;margin-top:10px;font-size:.94rem}
+th,td{padding:8px;text-align:left;white-space:nowrap;border-bottom:1px solid var(--line)}thead th{background:#edf3fa}
+.low{color:#874000;font-weight:700}.ok{color:#256344}
+form{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin-top:10px}
+form label{display:grid;gap:4px;font-size:.93rem}
+input,select,button{color:inherit;font:inherit;padding:6px 9px;border:1px solid #8b9cad;border-radius:5px;background:#fff}
+input[type=number]{width:112px}
+button{cursor:pointer}button[type=submit]{color:white;background:var(--blue);border-color:var(--blue)}
+:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+#feedback[data-error=true]{color:#9b2424}#feedback{color:#256344;margin-top:8px;min-height:1.5em}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>庫存管理與補貨提醒</h1>
+  <p>以模擬商品記錄入庫與出庫。庫存低於或等於安全庫存量時會顯示提醒。</p>
+</header>
+<section aria-labelledby="stock-heading">
+  <div class="bar">
+    <h2 id="stock-heading">目前庫存</h2>
+    <label><input type="checkbox" id="low-only"> 只看待補貨</label>
+  </div>
+  <p class="info" id="summary" role="status"></p>
+  <div class="scroll" tabindex="0" role="region" aria-label="庫存表格">
+    <table>
+      <thead><tr><th scope="col">商品</th><th scope="col">現有庫存</th><th scope="col">安全庫存</th><th scope="col">狀態</th></tr></thead>
+      <tbody id="stock"></tbody>
+    </table>
+  </div>
+</section>
+<section aria-labelledby="move-heading">
+  <h2 id="move-heading">登記入庫或出庫</h2>
+  <form id="movement">
+    <label>商品<select id="product"></select></label>
+    <label>類型<select id="direction"><option value="out">出庫</option><option value="in">入庫</option></select></label>
+    <label>數量<input type="number" id="quantity" required min="1" max="9999" step="1" value="1"></label>
+    <button type="submit">確認登記</button>
+  </form>
+  <p id="feedback" role="status"></p>
+</section>
+<section aria-labelledby="history-heading">
+  <div class="bar">
+    <h2 id="history-heading">異動紀錄</h2>
+    <button type="button" id="reset">還原範例</button>
+  </div>
+  <p class="info" id="storage-note">資料儲存在目前的瀏覽器。還原範例會清除異動紀錄。</p>
+  <div class="scroll" tabindex="0" role="region" aria-label="異動紀錄表格">
+    <table>
+      <thead><tr><th scope="col">時間</th><th scope="col">商品</th><th scope="col">類型</th><th scope="col">數量</th><th scope="col">異動後庫存</th></tr></thead>
+      <tbody id="history"></tbody>
+    </table>
+  </div>
+</section>
+<noscript><p>請啟用 JavaScript 以使用庫存管理功能。</p></noscript>
+</main>
+<script>
+const products = [
+  { id: "P01", name: "USB-C 傳輸線", opening: 18, minimum: 5 },
+  { id: "P02", name: "無線滑鼠", opening: 9, minimum: 4 },
+  { id: "P03", name: "鍵盤", opening: 3, minimum: 5 },
+  { id: "P04", name: "筆電支架", opening: 7, minimum: 3 }
+];
+const storageKey = "inventory-tracker-movements-v1";
+const element = id => document.getElementById(id);
+const timeFormat = new Intl.DateTimeFormat("zh-TW", { dateStyle: "short", timeStyle: "short" });
+
+function replay(records) {
+  const balances = Object.fromEntries(products.map(product => [product.id, product.opening]));
+  const history = [];
+  for (const record of records) {
+    if (!record || !Object.hasOwn(balances, record.productId)
+        || !["in", "out"].includes(record.direction)
+        || !Number.isInteger(record.quantity) || record.quantity < 1 || record.quantity > 9999
+        || typeof record.time !== "string" || !Number.isFinite(Date.parse(record.time))) {
+      throw new Error("異動資料格式錯誤。");
+    }
+    const change = record.direction === "in" ? record.quantity : -record.quantity;
+    const balance = balances[record.productId] + change;
+    if (balance < 0) throw new Error("庫存不足，無法出庫。");
+    balances[record.productId] = balance;
+    history.push({ ...record, balance });
+  }
+  return { balances, history };
+}
+
+function readRecords() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
+    if (!Array.isArray(saved)) throw new Error("Invalid inventory records.");
+    replay(saved);
+    return saved;
+  } catch {
+    element("storage-note").textContent = "無法讀取已儲存的資料，已載入範例庫存。";
+    return [];
+  }
+}
+
+function saveRecords() {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(records));
+    element("storage-note").textContent = "資料儲存在目前的瀏覽器。還原範例會清除異動紀錄。";
+  } catch {
+    element("storage-note").textContent = "瀏覽器無法儲存資料，重新開啟頁面後會回到範例庫存。";
+  }
+}
+
+function emptyRow(body, text, columns) {
+  const cell = body.insertRow().insertCell();
+  cell.colSpan = columns;
+  cell.textContent = text;
+}
+
+function render() {
+  const { balances, history } = replay(records);
+  const low = products.filter(product => balances[product.id] <= product.minimum);
+  const stock = element("stock");
+  const movements = element("history");
+  stock.replaceChildren();
+  movements.replaceChildren();
+
+  const shown = element("low-only").checked ? low : products;
+  element("summary").textContent = `共 ${products.length} 項商品，${low.length} 項待補貨。`;
+  for (const product of shown) {
+    const row = stock.insertRow();
+    const balance = balances[product.id];
+    const needsStock = balance <= product.minimum;
+    for (const value of [product.name, balance, product.minimum]) row.insertCell().textContent = value;
+    const status = row.insertCell();
+    status.textContent = needsStock ? "待補貨" : "正常";
+    status.className = needsStock ? "low" : "ok";
+  }
+  if (!shown.length) emptyRow(stock, "目前沒有需要補貨的商品。", 4);
+
+  for (const entry of history.reverse()) {
+    const product = products.find(product => product.id === entry.productId);
+    const row = movements.insertRow();
+    const values = [timeFormat.format(new Date(entry.time)), product.name,
+      entry.direction === "in" ? "入庫" : "出庫", entry.quantity, entry.balance];
+    for (const value of values) row.insertCell().textContent = value;
+  }
+  if (!history.length) emptyRow(movements, "目前沒有異動紀錄。", 5);
+}
+
+function feedback(text, error = false) {
+  element("feedback").textContent = text;
+  element("feedback").dataset.error = String(error);
+}
+
+let records = readRecords();
+for (const product of products) element("product").add(new Option(product.name, product.id));
+element("movement").addEventListener("submit", event => {
+  event.preventDefault();
+  const entry = {
+    productId: element("product").value,
+    direction: element("direction").value,
+    quantity: element("quantity").valueAsNumber,
+    time: new Date().toISOString()
+  };
+  const nextRecords = [...records, entry];
+  try {
+    replay(nextRecords);
+  } catch (error) {
+    feedback(error.message, true);
+    return;
+  }
+  records = nextRecords;
+  saveRecords();
+  render();
+  feedback("已登記，庫存已更新。");
+});
+element("low-only").addEventListener("change", render);
+element("reset").addEventListener("click", () => {
+  if (records.length && !window.confirm("還原範例並清除現有異動紀錄？")) return;
+  records = [];
+  saveRecords();
+  render();
+  feedback("已還原範例。");
+});
+render();
+</script>
+</body>
+</html>

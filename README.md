@@ -1,5 +1,7 @@
 # 物流訂單與出貨資料驗證
 
+**延伸作品** · [庫存管理與補貨提醒](inventory-tracker/)
+
 使用 Python 與 SQLite 比對模擬訂單和出貨紀錄。SQL 依訂單編號彙總有效出貨量並執行檢查，Python 將異常清單匯出為 CSV。
 
 **[查看線上展示](https://logistics-order-qa-portfolio.mythiclace5.chatgpt.site/)** · **[查看範例報告](output/findings.csv)**
